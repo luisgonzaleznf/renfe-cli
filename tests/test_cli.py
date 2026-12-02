@@ -9,9 +9,14 @@ from typer.testing import CliRunner
 from renfe import cli, config
 from renfe.client import RsvClient
 
-from fakes import STATIONS, FakeRenfe
+from fakes import STATIONS, FakeRenfe, path
 
 runner = CliRunner()
+ROUNDTRIP_SEPARATOR = (
+    "\n##########################################################################\n"
+    "########################## [ Viajes de vuelta ] ##########################\n"
+    "##########################################################################\n"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +59,83 @@ def test_search_no_fares(fake):
     result = invoke("search", "60000", "71801", "-d", "2027-01-29", "--no-fares")
     assert result.exit_code == 0
     assert "/browsing/journey/v1/orientations/journey-search" not in fake.paths()
+
+
+@pytest.mark.parametrize("options, count", [((), 10), (("--limit", "20"), 10), (("--limit", "2"), 2)])
+def test_roundtrip_prints_both_directions_with_a_limit_per_trip(fake, options, count):
+    def timetable(request):
+        body = json.loads(request.content)
+        origin, destination = [station["code"] for station in body["travel_path"]]
+        day = body["depart_before_datetime"][:10]
+        trains = [{"travel_duration": 120, "travel_path": [path(
+            f"03{hour:03d}", f"{day}T{hour:02d}:00:00Z", f"{day}T{hour + 2:02d}:00:00Z", origin, destination,
+        )]} for hour in range(6, 18)]
+        return httpx.Response(200, json={"total_count": len(trains), "travel_options": trains})
+
+    fake.overrides[config.SEARCH_TRAVEL_PATH] = timetable
+    result = invoke("search", "Madrid", "Barcelona", "--roundtrip", "2027-01-29", "2027-01-31", *options)
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    outbound, inbound = map(json.loads, result.stdout.split(ROUNDTRIP_SEPARATOR))
+    assert (outbound["date"], outbound["origin"]["code"], outbound["destination"]["code"]) == (
+        "2027-01-29", "MADRI", "BARCE",
+    )
+    assert (inbound["date"], inbound["origin"]["code"], inbound["destination"]["code"]) == (
+        "2027-01-31", "BARCE", "MADRI",
+    )
+    for trip in (outbound, inbound):
+        assert trip["count"] == len(trip["trains"]) == count
+        assert all(t["departure"].startswith(trip["date"]) and t["fares"] for t in trip["trains"])
+
+
+@pytest.mark.parametrize("options", [(), ("-d", "2027-01-29")])
+def test_roundtrip_accepts_same_day_and_relative_dates(fake, options):
+    result = invoke("search", "Madrid", "Barcelona", "--roundtrip", "tomorrow", "mañana", "--no-fares", *options)
+    assert result.exit_code == 0, result.output
+    outbound, inbound = map(json.loads, result.stdout.split(ROUNDTRIP_SEPARATOR))
+    assert outbound["date"] == inbound["date"] == "2026-11-16"
+    assert not outbound["fares_included"] and not inbound["fares_included"]
+
+
+@pytest.mark.parametrize("options, message", [
+    (["--roundtrip", "2027-01-31", "2027-01-29"], "El día de vuelta es anterior al día de ida y eso no es posible."),
+    (["--roundtrip", "2027-01-29", "31/01/2027"], "--roundtrip must be YYYY-MM-DD"),
+    (["--roundtrip", "2027-01-29"], "--roundtrip"),
+])
+def test_roundtrip_rejects_bad_options_before_searching(fake, capsys, options, message):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["search", "Madrid", "Barcelona", *options])
+    assert exc.value.code == 2
+    streams = capsys.readouterr()
+    assert streams.out == ""
+    error = json.loads(streams.err)["error"]
+    assert error["type"] == "usage" and message in error["message"]
+    assert fake.requests == []
+
+
+def test_roundtrip_stops_after_an_outbound_fare_block(fake):
+    fake.overrides[config.JOURNEY_SEARCH_PATH] = lambda r: httpx.Response(429, json={})
+    result = invoke("search", "Madrid", "Barcelona", "--roundtrip", "2027-01-29", "2027-01-31")
+    assert result.exit_code == 5
+    assert json.loads(result.stdout)["date"] == "2027-01-29"
+    assert json.loads(result.stderr)["error"]["http_status"] == 429
+    assert fake.paths().count(config.SEARCH_TRAVEL_PATH) == 1
+
+
+def test_roundtrip_records_station_retries_once(fake):
+    def stations(request):
+        if fake.paths().count(config.STATIONS_PATH) == 1:
+            return httpx.Response(500, json={})
+        return fake.default(request)
+
+    fake.overrides[config.STATIONS_PATH] = stations
+    result = invoke("search", "Apeadero Nuevo", "Barcelona", "--roundtrip", "2027-01-29", "2027-01-31",
+                    "--no-fares")
+    assert result.exit_code == 0, result.output
+    outbound, inbound = map(json.loads, result.stdout.split(ROUNDTRIP_SEPARATOR))
+    retry, = outbound["retries"]
+    assert retry["request"] == "stations" and retry["recovered"] is True
+    assert inbound["retries"] == []
 
 
 @pytest.mark.parametrize("day", ["2026-11-20", "2027-01-29"])
