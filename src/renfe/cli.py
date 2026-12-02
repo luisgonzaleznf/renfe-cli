@@ -1,4 +1,4 @@
-"""`renfe` CLI. Prints JSON to stdout; errors go to stderr as {"error": {...}} with the exit codes
+"""`renfe` CLI. Prints JSON to stdout, with a separator for round trips. Errors go to stderr with exit codes
 1 (internal), 2 (usage), 3 (auth), 5 (blocked/upstream) and 7 (API changed). No account or login needed.
 """
 
@@ -27,7 +27,7 @@ from .output import render, render_error
 app = typer.Typer(
     name="renfe",
     help="Search Renfe trains and fares, follow live delays and buy tickets in a browser. "
-         "No account needed. Output is JSON.",
+         "No account needed. Output is JSON, with a separator for round trips.",
     no_args_is_help=True,
     add_completion=False,
     # Rich tracebacks print frame locals, which include the bearer and the api key.
@@ -59,16 +59,17 @@ def _fail(err: RenfeError) -> NoReturn:
     raise typer.Exit(err.exit_code)
 
 
-def _emit(produce: Callable[[], Any]) -> None:
-    """Print `produce()` as JSON. Any failure becomes the stderr error payload: a RenfeError as is,
-    anything else by its type only (messages can embed URLs, headers or token values).
+def _emit(produce: Callable[[], Any], *, separator: str | None = None) -> None:
+    """Print `produce()` as JSON, joining its payloads if a separator is given. Errors go to stderr.
+    For unexpected errors, only print the type (messages can embed URLs, headers or token values).
 
     A payload carrying `fares_error` (Renfe blocked or failed a fare request mid-search) is a partial
     result: it is printed on stdout, the error goes to stderr, and the exit code is the error's (5),
     so scripts checking `$?` stop too."""
     try:
         payload = produce()
-        text = render(payload)
+        parts = (payload,) if separator is None else payload
+        text = (separator or "").join(render(part) for part in parts)
     except (typer.Exit, typer.Abort):
         raise
     except RenfeError as err:
@@ -76,11 +77,12 @@ def _emit(produce: Callable[[], Any]) -> None:
     except Exception as exc:
         _fail(RenfeError(f"unexpected internal error: {type(exc).__name__}"))
     typer.echo(text)
-    partial = payload.get("fares_error") if isinstance(payload, dict) else None
-    if isinstance(partial, dict):
-        retried = {"retries": payload["retries"]} if payload.get("retries") else {}
-        typer.echo(json.dumps({"error": {**partial, **retried}}, ensure_ascii=False, allow_nan=False), err=True)
-        raise typer.Exit(int(partial.get("exit_code") or 5))
+    for part in parts:
+        partial = part.get("fares_error") if isinstance(part, dict) else None
+        if isinstance(partial, dict):
+            retried = {"retries": part["retries"]} if part.get("retries") else {}
+            typer.echo(json.dumps({"error": {**partial, **retried}}, ensure_ascii=False, allow_nan=False), err=True)
+            raise typer.Exit(int(partial.get("exit_code") or 5))
 
 
 # A safety bound, not Renfe's rule: www.renfe.com's search form loads at most 12 months of prices
@@ -88,8 +90,8 @@ def _emit(produce: Callable[[], Any]) -> None:
 _MAX_DAYS_AHEAD = 366
 
 
-def _parse_date(text: str) -> date:
-    today = datetime.now(search_mod.MADRID).date()
+def _parse_date(text: str, *, option: str = "--date", today: date | None = None) -> date:
+    today = datetime.now(search_mod.MADRID).date() if today is None else today
     word = text.strip().lower()
     if word in ("today", "hoy"):
         return today
@@ -100,11 +102,11 @@ def _parse_date(text: str) -> date:
             raise ValueError
         day = date.fromisoformat(word)
     except ValueError:
-        raise UsageError(f"--date must be YYYY-MM-DD, today or tomorrow (got {text!r})") from None
+        raise UsageError(f"{option} must be YYYY-MM-DD, today or tomorrow (got {text!r})") from None
     if day < today:
-        raise UsageError(f"--date {day.isoformat()} is in the past")
+        raise UsageError(f"{option} {day.isoformat()} is in the past")
     if day > today + timedelta(days=_MAX_DAYS_AHEAD):
-        raise UsageError(f"--date {day.isoformat()} is more than a year ahead; Renfe doesn't sell that far")
+        raise UsageError(f"{option} {day.isoformat()} is more than a year ahead; Renfe doesn't sell that far")
     return day
 
 
@@ -198,59 +200,92 @@ def _add_notice(out: dict, text: str) -> None:
     out["notice"] = f"{out['notice']} {text}" if out["notice"] else text
 
 
+_ROUNDTRIP_SEPARATOR = (
+    "\n##########################################################################\n"
+    "########################## [ Viajes de vuelta ] ##########################\n"
+    "##########################################################################\n"
+)
+
+
+def _search_trip(
+    client: RsvClient, src: stations_mod.Station, dst: stations_mod.Station, day: date, *,
+    now: datetime, after: time | None, arrive_by: time | None, fares: bool, limit: int, retry_start: int = 0,
+) -> dict:
+    today = day == now.date()
+    names = _names(src, dst)
+    delays = live.in_background(client.transport) if today else None  # runs alongside the search
+    out = search_mod.search(client, src, dst, day, names=names, after=after, fares=fares,
+                            arrive_by=arrive_by, limit=limit, now=now, from_now=today and after is None)
+    board, why, map_retries = delays() if delays else (None, None, [])
+    try:
+        live.annotate(out["trains"], board)
+    except Exception as exc:  # the map never fails a search: a bug here leaves it without delays
+        live.annotate(out["trains"], None)
+        board, why = None, f"{live.LABEL}: unexpected error ({type(exc).__name__})"
+    unchecked = None
+    if board is not None:
+        try:
+            unchecked = delays_mod.ticket_delays(out["trains"], board, names, transport=client.transport)
+        except Exception as exc:  # nor does a ticket-number check: those legs keep no delay
+            unchecked = f"unexpected error ({type(exc).__name__})"
+    _live_trains(out["trains"])
+    try:
+        _estimates(out["trains"], board)
+    except Exception:  # nor does an estimate: a bug here leaves every train without one, and keeps the delays
+        _estimates(out["trains"], None)
+    out["delays_included"] = board is not None
+    if why:
+        _add_notice(out, f"Delays are unknown ({why}).")
+    if unchecked:
+        _add_notice(out, f"Delays of trains sold under another number are unknown ({unchecked}).")
+    out["retries"] = client.retries[retry_start:] + map_retries
+    return out
+
+
 @app.command("search")
 def search_cmd(
     origin: Annotated[str, typer.Argument(help="From: a station name (Madrid, Atocha) or code (MADRI, 60000).")],
     destination: Annotated[str, typer.Argument(help="To: a station name or code.")],
-    date_: Annotated[str, typer.Option("--date", "-d", help="Travel date: YYYY-MM-DD, today or tomorrow.")] = "today",
+    date_: Annotated[str, typer.Option("--date", "-d", help="One-way travel date: YYYY-MM-DD, today or tomorrow.")] = "today",
     after: Annotated[str | None, typer.Option(
         help="Only trains leaving at or after HH:MM, local time (today: defaults to now).")] = None,
     arrive_by: Annotated[str | None, typer.Option(
         help="Only trains scheduled to arrive by HH:MM on the search date, Madrid time.")] = None,
     fares: Annotated[bool, typer.Option(help="Also fetch fares (one extra request per 3 trains).")] = True,
     limit: Annotated[int, typer.Option(min=1, max=200, help="Most trains to return, earliest first.")] = 10,
+    roundtrip: Annotated[tuple[str, str] | None, typer.Option(
+        "--roundtrip", metavar="OUTBOUND_DATE RETURN_DATE",
+        help="Search both directions for these dates, with at most 10 trains per direction.")] = None,
 ) -> None:
     """Trains from ORIGIN to DESTINATION on a date, with fares for one adult (before 25 Jan 2027, from Renfe's
     legacy shop). For today, also each train's live delay, from Renfe's live train map, and for a train already
     running and due within 30 minutes, an estimated departure."""
 
-    def produce() -> dict:
-        day, after_time = _parse_date(date_), _parse_time(after, "--after")
-        arrival_time = _parse_time(arrive_by, "--arrive-by")
+    def produce() -> dict | tuple[dict, ...]:
         now = datetime.now(search_mod.MADRID)
-        today = day == now.date()
+        return_day = None
+        if roundtrip is None:
+            day = _parse_date(date_, today=now.date())
+        else:
+            day, return_day = (_parse_date(value, option="--roundtrip", today=now.date()) for value in roundtrip)
+            if return_day < day:
+                raise UsageError("El día de vuelta es anterior al día de ida y eso no es posible.")
+        after_time = _parse_time(after, "--after")
+        arrival_time = _parse_time(arrive_by, "--arrive-by")
+        trip_limit = limit if return_day is None else min(limit, 10)
         with _client() as client:
             src, dst = _stations(client, origin, destination)
-            names = _names(src, dst)
-            delays = live.in_background(client.transport) if today else None  # runs alongside the search
-            out = search_mod.search(client, src, dst, day, names=names, after=after_time, fares=fares,
-                                    arrive_by=arrival_time, limit=limit, now=now, from_now=today and after_time is None)
-        board, why, map_retries = delays() if delays else (None, None, [])
-        try:
-            live.annotate(out["trains"], board)
-        except Exception as exc:  # the map never fails a search: a bug here leaves it without delays
-            live.annotate(out["trains"], None)
-            board, why = None, f"{live.LABEL}: unexpected error ({type(exc).__name__})"
-        unchecked = None
-        if board is not None:
-            try:
-                unchecked = delays_mod.ticket_delays(out["trains"], board, names, transport=client.transport)
-            except Exception as exc:  # nor does a ticket-number check: those legs keep no delay
-                unchecked = f"unexpected error ({type(exc).__name__})"
-        _live_trains(out["trains"])
-        try:
-            _estimates(out["trains"], board)
-        except Exception:  # nor does an estimate: a bug here leaves every train without one, and keeps the delays
-            _estimates(out["trains"], None)
-        out["delays_included"] = board is not None
-        if why:
-            _add_notice(out, f"Delays are unknown ({why}).")
-        if unchecked:
-            _add_notice(out, f"Delays of trains sold under another number are unknown ({unchecked}).")
-        out["retries"] = client.retries + map_retries
-        return out
+            outbound = _search_trip(client, src, dst, day, now=now, after=after_time, arrive_by=arrival_time,
+                                    fares=fares, limit=trip_limit)
+            if return_day is None:
+                return outbound
+            if "fares_error" in outbound:
+                return (outbound,)  # Keep the partial result and stop sending requests after a block.
+            inbound = _search_trip(client, dst, src, return_day, now=now, after=after_time, arrive_by=arrival_time,
+                                   fares=fares, limit=trip_limit, retry_start=len(client.retries))
+            return outbound, inbound
 
-    _emit(produce)
+    _emit(produce, separator=_ROUNDTRIP_SEPARATOR if roundtrip is not None else None)
 
 
 def _stdout_is_terminal() -> bool:

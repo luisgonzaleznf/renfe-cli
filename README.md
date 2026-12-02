@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
 
-Search Renfe trains and fares, and follow live delays, from the terminal. Every command prints JSON, so
+Search Renfe trains and fares, and follow live delays, from the terminal. Commands print JSON results, so
 scripts and AI agents can use it as easily as people. No account, no API key, and no browser to search.
 
 > **Unofficial.** Not affiliated with, endorsed by or supported by Renfe. The CLI talks directly to
@@ -54,7 +54,7 @@ renfe status 03081                                       # that train's live del
 renfe watch 03081                                        # a JSON line each time that changes
 ```
 
-A search prints one JSON document. This one ran on 19 Nov 2026 with `--after 08:00 --limit 2`; the second
+A one-way search prints one JSON document. This one ran on 19 Nov 2026 with `--after 08:00 --limit 2`; the second
 train is left out here:
 
 ```json
@@ -118,8 +118,7 @@ renfe search Madrid Barcelona -d 2027-01-29 --after 08:00 --limit 2 \
 | `renfe status TRAIN` | One train's live delay, its next station and the expected arrival there |
 | `renfe watch TRAIN` | A JSON line each time that train's live status changes |
 
-Every command has `--help`. stdout is always JSON (JSON Lines for `watch`), and errors go to stderr with
-the exit codes in [Output and errors](#output-and-errors).
+Every command has `--help`. See [Output and errors](#output-and-errors) for the formats and exit codes.
 
 ## Searching
 
@@ -153,6 +152,16 @@ Dates are YYYY-MM-DD, `today` or `tomorrow`, up to a year ahead. `search` return
 (`--limit`, up to 200). Fares cost one extra request per 3
 trains. For today, trains that have already left are hidden unless you pass `--after`; before 25 Jan 2027
 the legacy shop can leave them out anyway (see [Delays](#delays)).
+
+Use `--roundtrip OUTBOUND_DATE RETURN_DATE` to search both directions in one command:
+
+```sh
+renfe search Madrid Córdoba --roundtrip 2027-01-29 2027-01-31
+```
+
+Both dates use the same format as `--date`. The return date must be on or after the outbound date.
+`--roundtrip` supplies both dates. `--date` controls one-way searches. `--after`, `--arrive-by`, `--no-fares` and
+`--limit` apply to each direction, and the limit is capped at 10 trains per direction.
 
 `--arrive-by HH:MM` keeps journeys scheduled to reach the destination by that time on the search date
 (Madrid time). An arrival exactly at the deadline qualifies. An arrival after midnight the next day falls
@@ -429,8 +438,16 @@ done
 
 ## Output and errors
 
-stdout is one JSON document, except for `watch`, which prints one per line (JSON Lines, including its outage
-lines). Errors go to stderr as `{"error": {...}}`, with these exit codes:
+On stdout, a round trip prints the outbound and return JSON documents with this separator:
+
+```text
+##########################################################################
+########################## [ Viajes de vuelta ] ##########################
+##########################################################################
+```
+
+`watch` prints JSON Lines, including its outage lines. The other results are single JSON documents.
+Errors go to stderr as `{"error": {...}}`, with these exit codes:
 
 | Code | Meaning |
 |---|---|
