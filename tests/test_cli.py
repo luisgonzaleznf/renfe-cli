@@ -234,7 +234,7 @@ def test_open_without_a_train_sends_no_search(fake, opened):
     assert result.exit_code == 0, result.output
     out = json.loads(result.stdout)
     assert out["opened"] is True and out["train"] is None
-    assert opened == [out["shop"]["url"]] and "departure-date=2026-11-20" in opened[0]
+    assert opened == [out["shop"]["url"]] and "FechaIdaSel=20%2F11%2F2026" in opened[0]
     assert fake.requests == []  # both stations came from the shipped list; no train was asked about
 
 
@@ -269,7 +269,7 @@ def test_open_before_the_cutoff_checks_the_legacy_shops_list(fake, opened):
     assert result.exit_code == 0, result.output
     out = json.loads(result.stdout)
     assert out["train"]["service"] == "03100" and out["train"]["departure"] == "2026-11-20T09:00:00+01:00"
-    assert out["notice"] is None and len(opened) == 1 and "departure-date=2026-11-20" in opened[0]
+    assert out["notice"] is None and len(opened) == 1 and "FechaIdaSel=20%2F11%2F2026" in opened[0]
     assert not fake.new_system_requests()
 
 
@@ -282,7 +282,7 @@ def test_open_before_the_cutoff_when_the_legacy_shop_fails_a_train_it_cant_see_s
     out = json.loads(result.stdout)
     assert out["train"] is None and "look for it on Renfe's page" in out["notice"]
     assert "legacy shop" in out["notice"] and "(429)" in out["notice"] and "no fares" not in out["notice"]
-    assert len(opened) == 1 and "departure-date=2026-11-20" in opened[0]
+    assert len(opened) == 1 and "FechaIdaSel=20%2F11%2F2026" in opened[0]
 
 
 def test_open_without_a_terminal_only_prints_the_link(fake, opened):

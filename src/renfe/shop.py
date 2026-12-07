@@ -1,26 +1,26 @@
 """Links that continue a search on Renfe's website, where you pick the train and pay.
 
 The open command builds the link and, when asked, opens it in your browser. A link can't
-select a train, so the page opens on that day's search and you choose the train there.
+select a train: before the cut-off it opens the legacy shop's list of that day's trains, from it
+the new shop's search page, and you choose the train there.
 """
 
 import webbrowser
 from datetime import date
 from urllib.parse import urlencode
 
-from . import config
+from . import config, legacy
 from .stations import Station
 
 
 def link(origin: Station, destination: Station, day: date) -> dict:
     """The page to open for this search, what it arrives with filled in, and what's left to do there."""
-    if day < config.NSV_FIRST_SALE_DATE:  # sold on the legacy shop, which www.renfe.com searches for you
-        query = {"origin": origin.code, "destination": destination.code, "departure-date": day.isoformat()}
+    if day < config.NSV_FIRST_SALE_DATE:  # sold on the legacy shop
+        # its search takes the www.renfe.com form as a GET too, and redirects to that day's trains
         return {
-            "url": f"{config.WWW_SEARCH_URL}?{urlencode(query)}",
-            "prefilled": ["origin", "destination", "date"],
-            # the page's search button stays disabled until one of these is set; a link can't set "one way"
-            "next": "Mark 'Solo ida' (or pick a return date), press 'Buscar billetes' and pick your train.",
+            "url": f"{legacy.BASE}/buscarTren.do?{urlencode(legacy.search_form(origin, destination, day))}",
+            "prefilled": ["origin", "destination", "date", "one_way"],
+            "next": "Pick your train.",
         }
     query = {"originUicStationCode": origin.code, "destinationUicStationCode": destination.code, "isOneWay": "true"}
     return {

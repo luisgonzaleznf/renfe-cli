@@ -248,8 +248,8 @@ today also sends one request to Renfe's live map, alongside the others (see [Del
 `renfe open FROM TO -d DATE` opens that page in your browser when run from a terminal
 (`--browser` forces it, `--no-browser` only prints the link). Add `--train` to check the train exists
 that day and show it, so you know which one to pick. With `open`, you pick the train and pay on Renfe’s page.
-- **Dates before 25 Jan 2027:** www.renfe.com opens with the route and the date filled in. Mark
-  "Solo ida" (or pick a return date) to enable "Buscar billetes"; it then searches Renfe's legacy shop.
+- **Dates before 25 Jan 2027:** Renfe's legacy shop opens on that day's one-way trains for the route:
+  pick yours.
 - **From 25 Jan 2027:** Renfe's new shop opens with the route filled in and one way selected. Pick the
   date there: the new shop doesn't take a date in a link.
 - `--train` is checked against the full list (before 25 Jan 2027, the legacy shop's). If the legacy shop

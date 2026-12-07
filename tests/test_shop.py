@@ -20,13 +20,16 @@ def parts(url):
     return f"{split.scheme}://{split.netloc}{split.path}", {k: v[0] for k, v in parse_qs(split.query).items()}
 
 
-def test_before_the_cutoff_www_takes_route_and_date():
+def test_before_the_cutoff_the_legacy_shop_takes_the_whole_search():
     page = shop.link(MADRI, BARCE, date(2026, 11, 20))
     base, query = parts(page["url"])
-    assert base == "https://www.renfe.com/es/es/buscador-billetes"
-    assert query == {"origin": "MADRI", "destination": "BARCE", "departure-date": "2026-11-20"}
-    assert page["prefilled"] == ["origin", "destination", "date"]
-    assert "Solo ida" in page["next"]  # the page won't search until one way (or a return date) is set
+    assert base == "https://venta.renfe.com/vol/buscarTren.do"
+    assert query["cdgoOrigen"] == "0071,MADRI,null"
+    assert query["cdgoDestino"] == "0071,BARCE,null"
+    assert query["FechaIdaSel"] == "20/11/2026"
+    assert query["adultos_"] == "1"
+    assert page["prefilled"] == ["origin", "destination", "date", "one_way"]
+    assert page["next"] == "Pick your train."
 
 
 def test_from_the_cutoff_the_new_shop_takes_route_but_not_date():
@@ -38,9 +41,9 @@ def test_from_the_cutoff_the_new_shop_takes_route_but_not_date():
     assert "2027-01-25" in page["next"]  # says which date to pick
 
 
-def test_last_legacy_day_still_goes_to_www():
+def test_last_legacy_day_still_goes_to_the_legacy_shop():
     page = shop.link(MADRI, BARCE, date(2027, 1, 24))
-    assert page["url"].startswith(config.WWW_SEARCH_URL + "?")
+    assert page["url"].startswith("https://venta.renfe.com/vol/buscarTren.do?")
 
 
 def test_open_in_browser_reports_failure(monkeypatch):

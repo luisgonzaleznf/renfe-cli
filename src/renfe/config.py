@@ -45,11 +45,10 @@ JOURNEY_SEARCH_PATH = "/browsing/journey/v1/orientations/journey-search"
 NSV_FIRST_SALE_DATE = date(2027, 1, 25)
 LEGACY_SHOP_URL = "https://venta.renfe.com/vol/"
 
-# Where a search continues in the browser, to pick the train and pay (checked 2026-11-16 as a guest, nothing
-# bought). www.renfe.com takes the route and the date in the URL, for the dates the legacy shop sells. The
-# new shop takes the route and "one way" in the URL but not the date: that comes from a cookie www.renfe.com
-# sets, so on the new shop the date is picked on the page.
-WWW_SEARCH_URL = "https://www.renfe.com/es/es/buscador-billetes"
+# Where a search continues in the browser, to pick the train and pay (checked 2026-11-16 and 2026-12-07 as a
+# guest, nothing bought). For the dates the legacy shop sells, its search takes the whole one-way search in the
+# URL and opens that day's trains (legacy.search_form). The new shop takes the route and "one way" in the URL
+# but not the date: that comes from a cookie www.renfe.com sets, so on the new shop the date is picked on the page.
 SHOP_SEARCH_URL = f"{WEB_ORIGIN}/coext/search"
 
 FARE_BATCH = 3  # trains per journey-search call, as the web app sends them (Renfe refuses 22 per call)
